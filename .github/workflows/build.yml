@@ -1,0 +1,68 @@
+# Builds mcMMO.jar and publishes it, so nobody has to compile it themselves.
+# Pushes to master (and manual runs on master) update the "latest-build" release.
+name: Prebuild
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'pom.xml'
+      - 'LICENSE'
+      - '.github/workflows/prebuild.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prebuild-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # Runs the unit tests; the Docker database suites stay in maven.yml.
+      - name: Build
+        run: mvn -B -ntp clean package
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mcMMO
+          path: target/mcMMO.jar
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: latest-build
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: mcMMO
+
+      - name: Publish release
+        run: |
+          notes="Automatic build of ${GITHUB_SHA}."
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
+            gh release upload "$TAG" mcMMO.jar --clobber
+            gh release edit "$TAG" --notes "$notes"
+          else
+            gh release create "$TAG" mcMMO.jar --target "$GITHUB_SHA" --title "Latest build" --notes "$notes"
+          fi
